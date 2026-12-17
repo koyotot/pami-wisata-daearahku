@@ -198,6 +198,59 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+      'newest sort asks the API for created_at DESC and a new destination '
+      'appears first after the add screen closes', (tester) async {
+    surface(tester);
+    final log = <http.Request>[];
+    var added = false;
+    final session = await adminSession((request) async {
+      if (request.url.path.endsWith('/admin/destinations')) {
+        // Like the API: name A-Z unless sort=-created_at is requested.
+        final newestFirst =
+            request.url.queryParameters['sort'] == '-created_at';
+        final old = destinationFixture(guid: 'old');
+        // "Zzz" sorts last by name, so only created_at DESC puts it on top.
+        final fresh = {
+          ...destinationFixture(guid: 'fresh'),
+          'name': 'Zzz destinasi baru'
+        };
+        final rows = !added
+            ? [old]
+            : newestFirst
+                ? [fresh, old]
+                : [old, fresh];
+        return jsonResponse(pageEnvelope(rows, total: rows.length));
+      }
+      return jsonResponse(pageEnvelope([]));
+    }, role: 1, log: log);
+    await tester.pumpWidget(app(DaftarWisataScreen(
+        mode: 'manage',
+        embedded: true,
+        repository: repositoryFor(session),
+        session: session)));
+    await tester.pumpAndSettle();
+    final listLoads = log.where((r) =>
+        r.url.path.endsWith('/admin/destinations') &&
+        r.url.queryParameters.containsKey('page'));
+    expect(listLoads, isNotEmpty);
+    expect(
+        listLoads.every((r) => r.url.queryParameters['sort'] == '-created_at'),
+        isTrue);
+    expect(keyed('v3-card-fresh'), findsNothing);
+
+    await tap(tester, keyed('v3-manage-old'));
+    await tap(tester, keyed('v3-action-edit'));
+    added = true;
+    Navigator.of(tester.element(find.byType(TambahWisataScreen))).pop(true);
+    await tester.pumpAndSettle();
+
+    expect(keyed('v3-card-fresh'), findsOneWidget);
+    expect(tester.getTopLeft(keyed('v3-card-fresh')).dy,
+        lessThan(tester.getTopLeft(keyed('v3-card-old')).dy));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('empty assigned hub shows no dummy card or preview',
       (tester) async {
     surface(tester);

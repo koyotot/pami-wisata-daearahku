@@ -94,6 +94,10 @@ class DaftarWisataScreenState extends State<DaftarWisataScreen> {
     final search = _cari.trim();
     return {
       'status': _status,
+      // The API defaults to name A-Z. Ask for newest first so "Terbaru" (and a
+      // destination that was just added) really lands at the top. The other
+      // sorts re-order the fully loaded list on the client.
+      'sort': '-created_at',
       if (_categoryGuid != null) 'category': _categoryGuid!,
       if (search.isNotEmpty) 'search': search,
     };
@@ -422,7 +426,7 @@ class DaftarWisataScreenState extends State<DaftarWisataScreen> {
     final items = _filtered;
     switch (_sort) {
       case _DestinationSort.newest:
-        return items;
+        return items; // Already created_at DESC from the server.
       case _DestinationSort.nameAsc:
         return items
           ..sort(

@@ -599,26 +599,66 @@ class _OperationsProfileState extends State<_OperationsProfile> {
                   fontSize: 12, color: AppColors.textSecondary)),
       ]);
 
-  Widget _accountActions() => _card(
-        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
-        child: Material(
-            color: Colors.transparent,
-            child: Column(children: [
-              ListTile(
-                leading: const Icon(PhosphorIconsRegular.key),
-                title: const Text('Ubah Kata Sandi'),
-                onTap: () => changeProfilePassword(context, widget.session),
-              ),
-              const Divider(height: 1, color: AppColors.border),
-              ListTile(
-                leading: const Icon(PhosphorIconsRegular.trash,
-                    color: AppColors.danger),
-                title: const Text('Hapus Akun',
-                    style: TextStyle(color: AppColors.danger)),
-                onTap: () => closeProfileAccount(context, widget.session),
-              ),
-            ])),
-      );
+  /// Compact action row: same type scale as the rest of this page (13 / w800,
+  /// 20px icon) instead of the oversized default ListTile.
+  Widget _accountActionRow(
+          {required Key key,
+          required IconData icon,
+          required String label,
+          required VoidCallback onTap,
+          Color color = AppColors.navy,
+          Color? iconColor}) =>
+      InkWell(
+          key: key,
+          onTap: onTap,
+          child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48),
+              child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.lg, vertical: AppSpacing.md),
+                  child: Row(children: [
+                    Icon(icon, size: 20, color: iconColor ?? color),
+                    const SizedBox(width: AppSpacing.md),
+                    Expanded(
+                        child: Text(label,
+                            style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800,
+                                color: color))),
+                  ]))));
+
+  Widget _accountActions() => ClipRRect(
+      borderRadius: BorderRadius.circular(20),
+      child: DecoratedBox(
+          decoration: BoxDecoration(
+              color: AppColors.surface,
+              border: Border.all(color: AppColors.border),
+              borderRadius: BorderRadius.circular(20)),
+          child: Material(
+              color: Colors.transparent,
+              child: Column(children: [
+                _accountActionRow(
+                    key: const ValueKey('operations-profile-change-password'),
+                    icon: PhosphorIconsRegular.key,
+                    iconColor: AppColors.blue,
+                    label: 'Ubah Kata Sandi',
+                    // Superadmin changes the password in place (bottom sheet);
+                    // admin keeps the email verification flow.
+                    onTap: () => widget.session.role == 2
+                        ? changeOperationsPassword(context, widget.session)
+                        : changeProfilePassword(context, widget.session)),
+                // A superadmin cannot close their own account.
+                if (widget.session.role != 2) ...[
+                  const Divider(height: 1, color: AppColors.border),
+                  _accountActionRow(
+                      key: const ValueKey('operations-profile-close-account'),
+                      icon: PhosphorIconsRegular.trash,
+                      color: AppColors.danger,
+                      label: 'Hapus Akun',
+                      onTap: () =>
+                          closeProfileAccount(context, widget.session)),
+                ],
+              ]))));
 
   Widget _superadminProfile() {
     final name = currentUser?.namaLengkap ?? 'Superadmin';

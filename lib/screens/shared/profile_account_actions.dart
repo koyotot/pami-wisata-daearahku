@@ -2,8 +2,12 @@ import 'package:firebase_auth/firebase_auth.dart' as firebase;
 import 'package:flutter/material.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
+import 'package:phosphor_icons/phosphor_icons.dart';
+
 import '../../services/auth_session.dart';
 import '../../theme/app_colors.dart';
+import '../../widgets/operations_chrome.dart';
+import '../admin/admin_common.dart' show adminInputDecoration;
 import '../auth/forgot_password_screen.dart';
 import '../auth/user_login_screen.dart';
 
@@ -20,6 +24,279 @@ Future<void> changeProfilePassword(
   await Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => ForgotPasswordScreen(
           session: session, initialEmail: user.email, fromProfile: true)));
+}
+
+/// Superadmin / operations: change the password in place with a bottom sheet
+/// (current + new password). No email or OTP step; the server verifies the
+/// current password and ends every session, so the user signs in again.
+Future<void> changeOperationsPassword(
+    BuildContext context, AuthSession session) async {
+  final route = ModalRoute.of(context);
+  final user = await _account(context, session);
+  if (!context.mounted || route?.isCurrent != true || user == null) return;
+  if (!user.hasLocalPassword) {
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Kata sandi akun Google dikelola melalui Google.')));
+    return;
+  }
+  await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      isDismissible: false,
+      enableDrag: false,
+      useSafeArea: true,
+      showDragHandle: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (_) => OperationsTheme(
+          role: session.role, child: _ChangePasswordSheet(session: session)));
+}
+
+class _ChangePasswordSheet extends StatefulWidget {
+  const _ChangePasswordSheet({required this.session});
+
+  final AuthSession session;
+
+  @override
+  State<_ChangePasswordSheet> createState() => _ChangePasswordSheetState();
+}
+
+class _ChangePasswordSheetState extends State<_ChangePasswordSheet> {
+  final _current = TextEditingController();
+  final _next = TextEditingController();
+  final _confirm = TextEditingController();
+  late final int _generation;
+  bool _busy = false;
+  // Fields whose text is currently revealed (the eye toggle is per field).
+  final _revealed = <TextEditingController>{};
+  String? _currentError;
+  String? _nextError;
+  String? _confirmError;
+  String? _message;
+
+  bool get _active =>
+      mounted && widget.session.isCurrentGeneration(_generation);
+
+  @override
+  void initState() {
+    super.initState();
+    _generation = widget.session.sessionGeneration;
+  }
+
+  @override
+  void dispose() {
+    _current.dispose();
+    _next.dispose();
+    _confirm.dispose();
+    super.dispose();
+  }
+
+  bool _validate() {
+    String? current, next, confirm;
+    if (_current.text.isEmpty) current = 'Masukkan kata sandi saat ini.';
+    if (_next.text.length < 8) {
+      next = 'Kata sandi baru minimal 8 karakter.';
+    } else if (_next.text == _current.text) {
+      next = 'Kata sandi baru harus berbeda dari yang lama.';
+    }
+    if (_confirm.text != _next.text) confirm = 'Konfirmasi tidak sama.';
+    setState(() {
+      _currentError = current;
+      _nextError = next;
+      _confirmError = confirm;
+      _message = null;
+    });
+    return current == null && next == null && confirm == null;
+  }
+
+  Future<void> _submit() async {
+    if (_busy || !_active || !_validate()) return;
+    setState(() => _busy = true);
+    try {
+      await widget.session.request('POST', 'profile/password', body: {
+        'current_password': _current.text,
+        'password': _next.text,
+        'password_confirmation': _confirm.text,
+      });
+      if (!_active) return;
+      await _finish();
+    } on ApiException catch (e) {
+      if (!_active) return;
+      setState(() {
+        if (e.code == 'reauthentication_failed') {
+          _currentError = 'Kata sandi saat ini salah.';
+        } else if (e.fieldErrors.containsKey('current_password') ||
+            e.fieldErrors.containsKey('password')) {
+          _currentError = e.fieldErrors['current_password'];
+          _nextError = e.fieldErrors['password'];
+        } else {
+          _message = e.outcomeUnknown
+              ? 'Hasil belum pasti. Jika sesi Anda berakhir, masuk dengan kata sandi baru.'
+              : e.message;
+        }
+      });
+    } catch (_) {
+      if (_active) {
+        setState(() => _message = 'Kata sandi belum dapat diubah. Coba lagi.');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// The server revoked every session: sign out here and ask for a new login.
+  Future<void> _finish() async {
+    final navigator = Navigator.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    final session = widget.session;
+    final clearing = session.clear();
+    final clearedGeneration = session.sessionGeneration;
+    await clearing;
+    if (!navigator.mounted || !session.isCurrentGeneration(clearedGeneration)) {
+      return;
+    }
+    navigator.pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => UserLoginScreen(session: session)),
+        (_) => false);
+    if (messenger.mounted) {
+      messenger.showSnackBar(const SnackBar(
+          content: Text(
+              'Kata sandi berhasil diubah. Masuk dengan kata sandi baru.')));
+    }
+  }
+
+  Widget _field(String label, TextEditingController controller, String? error,
+          {TextInputAction action = TextInputAction.next,
+          VoidCallback? onSubmit}) =>
+      TextField(
+          controller: controller,
+          enabled: !_busy,
+          obscureText: !_revealed.contains(controller),
+          autocorrect: false,
+          enableSuggestions: false,
+          textInputAction: action,
+          onSubmitted: (_) => onSubmit?.call(),
+          onChanged: (_) {
+            if (error != null) {
+              setState(() {
+                _currentError = _nextError = _confirmError = null;
+              });
+            }
+          },
+          style: const TextStyle(fontSize: 14, color: AppColors.navy),
+          decoration: adminInputDecoration(label).copyWith(
+              errorText: error,
+              suffixIcon: IconButton(
+                  tooltip: _revealed.contains(controller)
+                      ? 'Sembunyikan kata sandi'
+                      : 'Tampilkan kata sandi',
+                  onPressed: _busy
+                      ? null
+                      : () => setState(() {
+                            if (!_revealed.remove(controller)) {
+                              _revealed.add(controller);
+                            }
+                          }),
+                  icon: Icon(
+                      _revealed.contains(controller)
+                          ? PhosphorIconsRegular.eyeSlash
+                          : PhosphorIconsRegular.eye,
+                      size: 20,
+                      color: AppColors.textMuted))));
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+      canPop: !_busy,
+      child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(
+                  AppSpacing.sheetPadding,
+                  0,
+                  AppSpacing.sheetPadding,
+                  AppSpacing.sheetPadding +
+                      MediaQuery.viewInsetsOf(context).bottom),
+              child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(children: [
+                      const Expanded(
+                          child: Text('Ubah Kata Sandi',
+                              style: TextStyle(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppColors.navy))),
+                      IconButton(
+                          tooltip: 'Tutup',
+                          onPressed:
+                              _busy ? null : () => Navigator.of(context).pop(),
+                          style: IconButton.styleFrom(
+                              backgroundColor: AppColors.sheetCloseBackground,
+                              foregroundColor: AppColors.textSecondary,
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12))),
+                          icon: const Icon(PhosphorIconsRegular.x, size: 18)),
+                    ]),
+                    const SizedBox(height: AppSpacing.md),
+                    const Divider(height: 1, color: AppColors.border),
+                    const SizedBox(height: AppSpacing.md),
+                    const Text(
+                        'Masukkan kata sandi saat ini dan kata sandi baru. Setelah disimpan, Anda perlu masuk kembali di semua perangkat.',
+                        style: TextStyle(
+                            fontSize: 12,
+                            height: 1.5,
+                            color: AppColors.textSecondary)),
+                    const SizedBox(height: AppSpacing.lg),
+                    _field('Kata sandi saat ini', _current, _currentError),
+                    const SizedBox(height: AppSpacing.md),
+                    _field('Kata sandi baru', _next, _nextError),
+                    const SizedBox(height: AppSpacing.md),
+                    _field(
+                        'Konfirmasi kata sandi baru', _confirm, _confirmError,
+                        action: TextInputAction.done, onSubmit: _submit),
+                    if (_message != null) ...[
+                      const SizedBox(height: AppSpacing.md),
+                      Semantics(
+                          liveRegion: true,
+                          child: Text(_message!,
+                              style: const TextStyle(
+                                  fontSize: 12, color: AppColors.danger))),
+                    ],
+                    const SizedBox(height: AppSpacing.lg),
+                    Row(children: [
+                      Expanded(
+                          child: OutlinedButton(
+                              onPressed: _busy
+                                  ? null
+                                  : () => Navigator.of(context).pop(),
+                              style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size.fromHeight(52),
+                                  foregroundColor: AppColors.navy,
+                                  textStyle: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w800),
+                                  side:
+                                      const BorderSide(color: AppColors.border),
+                                  shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(14))),
+                              child: const Text('Batal'))),
+                      const SizedBox(width: AppSpacing.md),
+                      Expanded(
+                          child: FilledButton(
+                              onPressed: _busy ? null : _submit,
+                              style: FilledButton.styleFrom(
+                                  minimumSize: const Size.fromHeight(52),
+                                  backgroundColor: AppColors.blue,
+                                  textStyle: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w800),
+                                  shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(14))),
+                              child: Text(_busy ? 'Menyimpan…' : 'Simpan'))),
+                    ]),
+                  ]))));
 }
 
 Future<({String email, bool hasLocalPassword})?> _account(
